@@ -82,9 +82,14 @@ def _process_users_batch(df: pd.DataFrame) -> Optional[pd.DataFrame]:
 
     result_df = pd.concat([maker_df, taker_df], ignore_index=True)
 
-    # 4. 统一YES视角
+    # 4. 统一YES视角（买入NO等价于在 1-p 价格卖出YES；卖出NO等价于在 1-p 价格买入YES）
     is_token2 = result_df['nonusdc_side'] == 'token2'
-    result_df.loc[is_token2, 'price'] = 1 - result_df.loc[is_token2, 'price']
+    result_df.loc[is_token2, 'price'] = (1 - result_df.loc[is_token2, 'price']).round(6)
+    result_df.loc[is_token2, 'direction'] = (
+        result_df.loc[is_token2, 'direction']
+        .map({'BUY': 'SELL', 'SELL': 'BUY'})
+        .fillna(result_df.loc[is_token2, 'direction'])
+    )
 
     # 5. 统一方向
     is_sell = result_df['direction'] == 'SELL'
@@ -123,10 +128,27 @@ def _process_trades_batch(df: pd.DataFrame) -> Optional[pd.DataFrame]:
     if len(df) == 0:
         return None
 
-    # 3. 统一YES视角
+    # 3. 统一YES视角（同步翻转 token2 成交的买卖方向与资产侧）
     df = df.copy()
     is_token2 = df['nonusdc_side'] == 'token2'
-    df.loc[is_token2, 'price'] = 1 - df.loc[is_token2, 'price']
+    df.loc[is_token2, 'price'] = (1 - df.loc[is_token2, 'price']).round(6)
+    if 'maker_direction' in df.columns:
+        df.loc[is_token2, 'maker_direction'] = (
+            df.loc[is_token2, 'maker_direction']
+            .map({'BUY': 'SELL', 'SELL': 'BUY'})
+            .fillna(df.loc[is_token2, 'maker_direction'])
+        )
+    if 'taker_direction' in df.columns:
+        df.loc[is_token2, 'taker_direction'] = (
+            df.loc[is_token2, 'taker_direction']
+            .map({'BUY': 'SELL', 'SELL': 'BUY'})
+            .fillna(df.loc[is_token2, 'taker_direction'])
+        )
+    if 'maker_asset' in df.columns and 'taker_asset' in df.columns:
+        t2_maker_assets = df.loc[is_token2, 'taker_asset'].replace({'token2': 'token1'})
+        t2_taker_assets = df.loc[is_token2, 'maker_asset'].replace({'token2': 'token1'})
+        df.loc[is_token2, 'maker_asset'] = t2_maker_assets
+        df.loc[is_token2, 'taker_asset'] = t2_taker_assets
     df['nonusdc_side'] = 'token1'
 
     return df
