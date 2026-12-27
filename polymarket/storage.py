@@ -196,7 +196,7 @@ def find_markets(path, tokens):
     for b in f.iter_batches(columns=['token1', 'token2', 'id', 'condition_id', 'event_id']):
         b = b.filter(pc.or_(pc.is_in(b['token1'], wanted), pc.is_in(b['token2'], wanted)))
         for r in b.to_pylist():
-            out |= {r[k]: (r['id'], r['condition_id'], r['event_id'], k) for k in ('token1', 'token2')}
+            out |= {r[k]: (r['id'], r['condition_id'], r['event_id'], k) for k in ('token1', 'token2') if r[k]}
     return out
 
 

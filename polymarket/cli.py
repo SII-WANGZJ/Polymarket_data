@@ -129,7 +129,7 @@ def fetch_markets(args, client=None, save_every=5000):
             lists[0][1] = cursor
             if len(rows) >= save_every:
                 save()
-            if n % 20 == 0:
+            if n % 20 == 0 and page:
                 log.info('%s markets, page %d: %s new, back to %s', 'closed' if closed else 'open', n, f'{new + len(rows):,}', page[-1]['created_at'])
             if idle == 3:
                 break

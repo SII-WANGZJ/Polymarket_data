@@ -76,7 +76,12 @@ class PolygonClient:
             log.warning('only one node answered for blocks %d-%d: its events are not cross-checked', first, last)
         if len({frozenset(x) for x in found}) > 1:
             log.warning('two nodes gave %s events for blocks %d-%d, using all of them', ' and '.join(str(len(x)) for x in found), first, last)
-        return list({k: v for x in found for k, v in x.items()}.values())
+        merged = {}
+        for x in found:
+            for k, v in x.items():
+                if k not in merged or (v.get('blockTimestamp') and not merged[k].get('blockTimestamp')):
+                    merged[k] = v
+        return list(merged.values())
 
     def events(self, first, last):
         """The decoded events of blocks first..last (both included), in chain order, with the time of their block."""

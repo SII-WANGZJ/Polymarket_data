@@ -122,3 +122,23 @@ def test_update_markets(data):
     cli.update_markets(None, Api([market(2, closed=1) | {'outcome_prices': '["1", "0"]'}]))
     got = {r['id']: r for r in pq.read_table(f).to_pylist()}
     assert set(got) == {'1', '2', '3'} and got['2']['closed'] == 1 and got['2']['outcome_prices'] == '["1", "0"]' and got['1']['closed'] == 0
+
+
+def test_find_markets_skips_empty_tokens(data):
+    storage.save_markets('partial', [market(1) | {'token2': ''}])
+    path, = storage.market_files()
+    assert storage.find_markets(path, ['11']) == {'11': ('1', '0xc1', 'e', 'token1')}
+
+
+def test_fetch_markets_handles_empty_page_on_progress_interval(data):
+    class EmptyAt20(Api):
+        def pages(self, closed, cursor=None):
+            if closed:
+                yield [], None
+                return
+            for i in range(19):
+                yield [market(i)], str(i + 1)
+            yield [], None
+
+    cli.fetch_markets(None, EmptyAt20([]), save_every=100)
+    assert ids() == list(range(19))
