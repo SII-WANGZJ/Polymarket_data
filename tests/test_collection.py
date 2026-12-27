@@ -70,21 +70,56 @@ def test_normal_resume(source):
         assert blocks(name) == Counter(range(FIRST, LAST + 500))
 
 
-def test_interrupt_before_completion_then_resume(source, monkeypatch):
-    original = storage.write
+@pytest.mark.parametrize('request_range', [(150, 155), (100, 199), (50, 249)])
+def test_archived_raw_data_cannot_cause_derived_data_loss(source, request_range):
+    collect(100, 199)
+    raw, = storage.files('orderfilled')
+    raw.rename(raw.with_suffix('.archived'))
+    files = [p for name in ('trades', 'quant', 'users') for p in storage.files(name)]
+    before = {p: p.read_bytes() for p in files}
+    with pytest.raises(SystemExit, match='100_199.parquet'):
+        collect(*request_range)
+    assert not storage.files('orderfilled')
+    assert {p: p.read_bytes() for p in files} == before
+    collect(200, 205)
+    for name in ('trades', 'quant', 'users'):
+        assert blocks(name) == Counter(range(100, 206))
 
-    def interrupted(path, batches, schema):
-        if path.parent.name == 'orderfilled' and path.stem == f'{LAST}_{LAST}':
+
+def test_resume_stops_at_archived_gap_before_writing_anything(source):
+    source.latest = 140 + cli.CONFIRMATIONS
+    collect(100, 110)
+    collect(120, 130)
+    raw = storage.files('orderfilled')[-1]
+    raw.rename(raw.with_suffix('.archived'))
+    with pytest.raises(SystemExit, match='120_130.parquet'):
+        collect()
+    assert [storage.block_range(f) for f in storage.files('orderfilled')] == [(100, 110)]
+    for name in ('trades', 'quant', 'users'):
+        assert blocks(name) == Counter([*range(100, 111), *range(120, 131)])
+    raw.with_suffix('.archived').rename(raw)
+    collect()
+    for name in ('orderfilled', 'trades', 'quant', 'users'):
+        assert blocks(name) == Counter(range(100, 141))
+
+
+def test_interrupt_before_completion_then_resume(source, monkeypatch):
+    original = storage.os.replace
+
+    def interrupted(temporary, path):
+        if path.parent.name == 'orderfilled' and path.name == f'{LAST}_{LAST}.parquet':
             raise KeyboardInterrupt
-        return original(path, batches, schema)
+        return original(temporary, path)
 
     with monkeypatch.context() as local:
-        local.setattr(storage, 'write', interrupted)
+        local.setattr(storage.os, 'replace', interrupted)
         with pytest.raises(KeyboardInterrupt):
             collect(FIRST, LAST)
+    assert blocks('trades')[LAST] == 1 and not blocks('orderfilled')[LAST]
     collect()
     counts = {name: blocks(name)[LAST] for name in ('orderfilled', 'trades', 'quant', 'users')}
     assert all(n == 1 for n in counts.values()), counts
+    assert not list((storage.DATA_DIR / 'orderfilled').glob(f'{storage.PENDING}*'))
 
 
 def test_two_distinct_successful_nodes_even_when_first_is_down(monkeypatch):
@@ -142,7 +177,7 @@ def test_interrupted_at_any_step(source, monkeypatch, table, resume):
     replace = storage.os.replace
 
     def stop(unfinished, path):                                                 # the file is written, then the power fails
-        if path.parent.name == table:
+        if path.parent.name == table and path.suffix == '.parquet':
             raise KeyboardInterrupt
         replace(unfinished, path)
 

@@ -9,6 +9,7 @@ import contextlib
 import logging
 import os
 import re
+from bisect import bisect_left
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -23,6 +24,7 @@ except ImportError:                                                             
 
 log = logging.getLogger(__name__)
 UNFINISHED = '.polymarket-unfinished'                                           # the file being written in a folder
+PENDING = '.polymarket-pending-'                                                # raw batch waiting for its three derived tables
 FOUND = 'found.parquet'                                                         # markets looked up while reading the chain
 UINT256 = pa.binary(32)                                                         # little-endian
 AMOUNTS = ('maker_amount_filled', 'taker_amount_filled', 'maker_fee', 'taker_fee', 'protocol_fee')
@@ -81,14 +83,35 @@ def files(table):
     return sorted((f for f in (DATA_DIR / table).glob('*.parquet') if re.fullmatch('[0-9]+_[0-9]+', f.stem)), key=block_range)
 
 
-def drop_unfinished(first, last):
-    """Remove files of an interrupted command that overlap with first..last: those of ranges that never reached orderfilled."""
+def prepare_ranges(ranges):
+    """Check all requested gaps before removing any files from interrupted writes."""
+    raw = DATA_DIR / 'orderfilled'
+
+    def overlaps(first, last):
+        i = bisect_left(ranges, first, key=lambda pair: pair[1])
+        return i < len(ranges) and ranges[i][0] <= last
+
+    pending = {}
+    for path in raw.glob(f'{PENDING}*'):
+        stem = path.name.removeprefix(PENDING)
+        if re.fullmatch('[0-9]+_[0-9]+', stem) and path.is_file() and overlaps(*map(int, stem.split('_'))):
+            pending[f'{stem}.parquet'] = path
+
+    # A user may have archived orderfilled/. Missing raw files alone never authorize deletion.
+    interrupted = []
     for table in ('trades', 'quant', 'users'):
         for f in files(table):
-            a, b = block_range(f)
-            if a <= last and b >= first and not (DATA_DIR / 'orderfilled' / f.name).exists():
-                log.info('removing %s/%s, its block range was not finished', table, f.name)
-                f.unlink()
+            if not overlaps(*block_range(f)):
+                continue
+            if f.name not in pending or (raw / f.name).exists():
+                raise FileExistsError(
+                    f'Refusing to overwrite {f}. Restore orderfilled/{f.name} or set POLYMARKET_DATA_DIR to a separate location.'
+                )
+            interrupted.append(f)
+    for f in interrupted:
+        f.unlink()
+    for path in pending.values():
+        path.unlink()
 
 
 def missing(first, last, size):
@@ -105,11 +128,18 @@ def missing(first, last, size):
 
 def save_blocks(first, last, tables):
     """Rows of the four trade tables for one block range."""
-    for name in sorted(tables, key=lambda k: k == 'orderfilled'):               # orderfilled last: it marks the range as done
-        rows = tables[name]
-        if name == 'orderfilled':
-            rows = [r | {k: r[k].to_bytes(32, 'little') for k in AMOUNTS} for r in rows]
-        write(DATA_DIR / name / f'{first}_{last}.parquet', [pa.Table.from_pylist(rows, SCHEMAS[name])], SCHEMAS[name])
+    stem = f'{first}_{last}'
+    raw = DATA_DIR / 'orderfilled'
+    pending = raw / f'{PENDING}{stem}'
+    if 'orderfilled' in tables:
+        rows = [r | {k: r[k].to_bytes(32, 'little') for k in AMOUNTS} for r in tables['orderfilled']]
+        write(pending, [pa.Table.from_pylist(rows, SCHEMAS['orderfilled'])], SCHEMAS['orderfilled'])
+    for name, rows in tables.items():
+        if name != 'orderfilled':
+            write(DATA_DIR / name / f'{stem}.parquet', [pa.Table.from_pylist(rows, SCHEMAS[name])], SCHEMAS[name])
+    if 'orderfilled' in tables:
+        # Publishing the raw file also removes the evidence of an unfinished write, atomically.
+        os.replace(pending, raw / f'{stem}.parquet')
 
 
 def read_events(path):

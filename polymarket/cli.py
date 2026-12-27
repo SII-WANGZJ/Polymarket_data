@@ -64,13 +64,18 @@ def fetch_onchain(args):
         first, newest = args.range
     else:
         first = newest - args.blocks + 1 if args.blocks else storage.block_range(done[0])[0]
-    markets = Markets()                                                         # from here on files are changed
+    markets = None
     while True:
         todo = storage.missing(first, newest, args.size)
         if args.follow:                                                         # full-size files only
             todo = [(a, b) for a, b in todo if b < newest or (b + 1) % args.size == 0]
         if todo:
-            storage.drop_unfinished(todo[0][0], todo[-1][1])
+            try:
+                storage.prepare_ranges(todo)
+            except FileExistsError as error:
+                sys.exit(str(error))
+            if markets is None:
+                markets = Markets()
         for a, b in todo:
             t = tables(chain.events(a, b), markets)
             storage.save_blocks(a, b, t)
