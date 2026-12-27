@@ -1,249 +1,88 @@
-"""
-Polygon RPC 客户端和日志获取
-"""
+"""OrderFilled events from Polygon nodes (JSON-RPC)."""
 
 import logging
+import threading
 import time
-from datetime import datetime
-from typing import Dict, List, Any, Optional
+from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
+from urllib.parse import urlsplit
 
-from web3 import Web3
-from web3.middleware import ExtraDataToPOAMiddleware
+import requests
 
-from ..config import (
-    POLYGON_RPC_URL, get_rpc_url, BLOCKS_PER_BATCH, REQUEST_DELAY,
-    POLYMARKET_CONTRACTS, EVENT_SIGNATURES, ORDER_FILLED_TOPIC
-)
+from ..config import EXCHANGES, ORDER_FILLED_V1, ORDER_FILLED_V2, RPC_URLS
+from ..processors.decoder import decode_log
 
-logger = logging.getLogger(__name__)
-
-
-class PolygonRpcClient:
-    """Polygon RPC 客户端"""
-
-    # Polygon 出块时间约 2 秒
-    BLOCK_TIME = 2
-
-    def __init__(self, use_alchemy: bool = False):
-        rpc_url = get_rpc_url(use_alchemy)
-        self.w3 = Web3(Web3.HTTPProvider(rpc_url))
-        # Polygon 是 POA 链，需要添加中间件处理 extraData 字段
-        self.w3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
-        # web3.py 要求 checksum 地址格式
-        self.contract_addresses = [Web3.to_checksum_address(addr) for addr in POLYMARKET_CONTRACTS.values()]
-        self._timestamp_cache: Dict[int, int] = {}
-        logger.info(f"RPC 连接: {rpc_url.split('/v2/')[0] if '/v2/' in rpc_url else rpc_url}")
-
-    def get_latest_block(self) -> int:
-        return self.w3.eth.block_number
-
-    def get_logs(self, start_block: int, end_block: int) -> Optional[List[Dict[str, Any]]]:
-        """获取区块范围内的 OrderFilled 日志
-
-        返回:
-            List[Dict]: 成功时返回日志列表（可能为空）
-            None: RPC 请求失败时返回 None
-        """
-        try:
-            logs = self.w3.eth.get_logs({
-                'fromBlock': start_block,
-                'toBlock': end_block,
-                'address': self.contract_addresses,
-                'topics': [ORDER_FILLED_TOPIC]  # 只获取 OrderFilled 事件
-            })
-            return [dict(log) for log in logs]
-        except Exception as e:
-            logger.error(f"获取日志失败: {e}")
-            return None  # 返回 None 表示请求失败，区分于空列表（无数据）
-
-    def get_block_timestamp(self, block_number: int) -> int:
-        """获取区块时间戳"""
-        if block_number in self._timestamp_cache:
-            return self._timestamp_cache[block_number]
-        try:
-            block = self.w3.eth.get_block(block_number)
-            ts = block['timestamp']
-            self._timestamp_cache[block_number] = ts
-            return ts
-        except Exception as e:
-            # 不要返回错误的时间戳，而是抛出异常让调用方处理
-            raise RuntimeError(f"无法获取区块 {block_number} 的时间戳: {e}")
-
-    def batch_get_timestamps(self, block_numbers: List[int]) -> Dict[int, int]:
-        """批量获取时间戳"""
-        result = {}
-        for bn in block_numbers:
-            result[bn] = self.get_block_timestamp(bn)
-        return result
-
-    def estimate_timestamps(self, block_numbers: List[int]) -> Dict[int, int]:
-        """估算时间戳（减少 RPC 调用）"""
-        if not block_numbers:
-            return {}
-
-        sorted_blocks = sorted(block_numbers)
-        first_ts = self.get_block_timestamp(sorted_blocks[0])
-
-        result = {}
-        for bn in sorted_blocks:
-            offset = (bn - sorted_blocks[0]) * self.BLOCK_TIME
-            result[bn] = first_ts + offset
-        return result
-
-    def test_connection(self) -> bool:
-        try:
-            self.w3.eth.block_number
-            return True
-        except Exception:
-            return False
+log = logging.getLogger(__name__)
+FILTER = {'address': list(EXCHANGES), 'topics': [[ORDER_FILLED_V1, ORDER_FILLED_V2]]}
 
 
-class LogFetcher:
-    """链上日志获取器"""
+class RpcError(RuntimeError):
+    """No node gave an answer. The blocks asked for are unknown, not empty."""
 
-    def __init__(self, use_alchemy: bool = False):
-        self.client = PolygonRpcClient(use_alchemy=use_alchemy)
-        self.address_to_name = {
-            addr.lower(): name for name, addr in POLYMARKET_CONTRACTS.items()
-        }
 
-    def fetch_block_range(self, start_block: int, end_block: int) -> Optional[List[Dict[str, Any]]]:
-        """获取指定区块范围的日志
+class PolygonClient:
+    def __init__(self, urls=None, workers=4, chunk=10, wait=0.5):
+        self.urls, self.workers, self.chunk, self.wait = list(dict.fromkeys(urls or RPC_URLS)), workers, chunk, wait
+        self._local, self._times = threading.local(), {}
 
-        返回:
-            List[Dict]: 成功时返回记录列表（可能为空）
-            None: RPC 请求失败时返回 None
-        """
-        logger.info(f"获取区块 {start_block} - {end_block}")
+    def _ask(self, url, method, params):
+        if not hasattr(self._local, 'http'):
+            self._local.http = requests.Session()
+        r = self._local.http.post(url, json={'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params}, timeout=30)
+        r.raise_for_status()
+        answer = r.json()
+        if answer.get('result') is None:
+            raise ValueError(answer.get('error', 'no result'))
+        return answer['result']
 
-        logs = self.client.get_logs(start_block, end_block)
-        if logs is None:
-            return None  # RPC 失败
-        if not logs:
-            return []  # 成功但无数据
-
-        # 获取时间戳 - 优先使用 RPC 返回的 blockTimestamp
-        block_timestamps = {}
-        unique_blocks_without_ts = set()
-
-        for log in logs:
-            bn = log['blockNumber']
-            if isinstance(bn, str):
-                bn = int(bn, 16) if bn.startswith('0x') else int(bn)
-
-            # 检查 RPC 是否返回了 blockTimestamp
-            block_ts = log.get('blockTimestamp')
-            if block_ts:
-                if isinstance(block_ts, str):
-                    ts = int(block_ts, 16) if block_ts.startswith('0x') else int(block_ts)
-                else:
-                    ts = int(block_ts)
-                block_timestamps[bn] = ts
+    def _answers(self, method, params, rounds=4):
+        """The answers of different nodes, one after the other. Raises RpcError if no node answers at all."""
+        left = list(self.urls)
+        for k, url in ((k, url) for k in range(rounds) for url in self.urls):
+            if url not in left:
+                continue
+            try:
+                answer = self._ask(url, method, params)
+            except requests.RequestException as e:                              # not its text: it contains the node's URL, possibly with a key
+                error = f'{urlsplit(url).hostname}: {type(e).__name__} {e.response.status_code if e.response is not None else ""}'.rstrip()
+            except ValueError as e:                                             # the node's own message
+                error = f'{urlsplit(url).hostname}: {e}'
             else:
-                unique_blocks_without_ts.add(bn)
+                left.remove(url)
+                yield answer
+                continue
+            log.debug('%s failed at %s', method, error)
+            time.sleep(self.wait * (k + 1))
+        if len(left) == len(self.urls):
+            raise RpcError(f'{method} failed at every node, last at {error}')
 
-        # 只对没有时间戳的区块进行查询
-        if unique_blocks_without_ts:
-            missing_timestamps = (
-                self.client.batch_get_timestamps(sorted(unique_blocks_without_ts))
-                if len(unique_blocks_without_ts) <= 3
-                else self.client.estimate_timestamps(sorted(unique_blocks_without_ts))
-            )
-            block_timestamps.update(missing_timestamps)
+    def call(self, method, params):
+        """The first answer of any node."""
+        return next(self._answers(method, params))
 
-        # 处理日志
-        records = []
-        for log in logs:
-            record = self._process_log(log, start_block, end_block, block_timestamps)
-            if record:
-                records.append(record)
+    def latest_block(self):
+        return int(self.call('eth_blockNumber', []), 16)
 
-        logger.info(f"获取到 {len(records)} 条记录")
-        return records
+    def block_time(self, block):
+        if block not in self._times:
+            self._times[block] = int(self.call('eth_getBlockByNumber', [hex(block), False])['timestamp'], 16)
+        return self._times[block]
 
-    def _process_log(self, log: Dict, start_block: int, end_block: int,
-                     block_timestamps: Dict[int, int]) -> Optional[Dict[str, Any]]:
-        """处理单个日志"""
-        try:
-            log_address = log.get('address', '').lower()
-            contract_name = self.address_to_name.get(log_address, 'Unknown')
+    def logs(self, first, last):
+        """The raw logs of a few blocks. A node can leave logs out without an error, so the answers of two different nodes are united."""
+        answers = islice(self._answers('eth_getLogs', [FILTER | {'fromBlock': hex(first), 'toBlock': hex(last)}]), 2)
+        found = [{(x['transactionHash'], x['logIndex']): x for x in a if not x.get('removed')} for a in answers]
+        if len(found) < min(2, len(self.urls)):
+            log.warning('only one node answered for blocks %d-%d: its events are not cross-checked', first, last)
+        if len({frozenset(x) for x in found}) > 1:
+            log.warning('two nodes gave %s events for blocks %d-%d, using all of them', ' and '.join(str(len(x)) for x in found), first, last)
+        return list({k: v for x in found for k, v in x.items()}.values())
 
-            bn = log['blockNumber']
-            if isinstance(bn, str):
-                bn = int(bn, 16) if bn.startswith('0x') else int(bn)
-
-            # 获取区块时间戳，如果缺失则记录警告并尝试单独获取
-            timestamp = block_timestamps.get(bn)
-            if timestamp is None:
-                logger.warning(f"区块 {bn} 缺失时间戳，尝试单独获取...")
-                try:
-                    timestamp = self._get_block_timestamp(bn)
-                    block_timestamps[bn] = timestamp
-                except Exception as e:
-                    logger.error(f"无法获取区块 {bn} 的时间戳: {e}")
-                    # 跳过这条记录而不是使用错误的时间戳
-                    return None
-
-            tx_hash = log['transactionHash']
-            if hasattr(tx_hash, 'hex'):
-                tx_hash = tx_hash.hex()
-
-            topics = [t.hex() if hasattr(t, 'hex') else t for t in log['topics']]
-
-            # 识别事件名
-            event_name = 'Unknown'
-            event_sig = ''
-            if topics:
-                event_sig = topics[0].replace('0x', '').lower()
-                for name, sig in EVENT_SIGNATURES.items():
-                    if sig.lower() == event_sig:
-                        event_name = name
-                        break
-
-            return {
-                'contract': contract_name,
-                'address': log['address'],
-                'block_number': bn,
-                'transaction_hash': tx_hash,
-                'log_index': log['logIndex'],
-                'timestamp': timestamp,
-                'block_range': f"{start_block}-{end_block}",
-                'topics': topics,
-                'data': log['data'],
-                'event_name': event_name,
-                'event_signature': event_sig
-            }
-        except Exception as e:
-            logger.warning(f"处理日志失败: {e}")
-            return None
-
-    def fetch_range_in_batches(self, start_block: int, end_block: int,
-                                batch_size: int = BLOCKS_PER_BATCH) -> Optional[List[Dict[str, Any]]]:
-        """分批获取
-
-        返回:
-            List[Dict]: 成功时返回记录列表（可能为空）
-            None: RPC 请求失败时返回 None
-        """
-        all_records = []
-        current = start_block
-
-        while current <= end_block:
-            batch_end = min(current + batch_size - 1, end_block)
-            records = self.fetch_block_range(current, batch_end)
-            if records is None:
-                # RPC 失败，返回 None 让上层处理
-                return None
-            all_records.extend(records)
-            current = batch_end + 1
-            if current <= end_block:
-                time.sleep(REQUEST_DELAY)
-
-        logger.info(f"总共获取 {len(all_records)} 条记录")
-        return all_records
-
-    def get_latest_block(self) -> int:
-        return self.client.get_latest_block()
-
-    def test_connection(self) -> bool:
-        return self.client.test_connection()
+    def events(self, first, last):
+        """The decoded events of blocks first..last (both included), in chain order, with the time of their block."""
+        def part(a):
+            return [decode_log(x, int(x['blockTimestamp'], 16) if x.get('blockTimestamp') else self.block_time(int(x['blockNumber'], 16)))
+                    for x in self.logs(a, min(a + self.chunk - 1, last))]
+        with ThreadPoolExecutor(self.workers) as pool:
+            rows = [e for part_rows in pool.map(part, range(first, last + 1, self.chunk)) for e in part_rows]
+        return sorted(rows, key=lambda e: (e['block_number'], e['log_index']))

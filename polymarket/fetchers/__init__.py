@@ -1,11 +1,6 @@
-"""
-fetchers - 数据获取
+"""Where the data comes from: the Polygon chain (rpc) and Polymarket's market API (gamma)."""
 
-- rpc: Polygon 链上数据
-- gamma: Gamma API 市场数据
-"""
+from .gamma import GammaClient, GammaError
+from .rpc import PolygonClient, RpcError
 
-from .rpc import PolygonRpcClient, LogFetcher
-from .gamma import GammaApiClient
-
-__all__ = ['PolygonRpcClient', 'LogFetcher', 'GammaApiClient']
+__all__ = ['GammaClient', 'GammaError', 'PolygonClient', 'RpcError']

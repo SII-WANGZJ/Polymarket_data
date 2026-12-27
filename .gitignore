@@ -1,69 +1,30 @@
 # Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
 *.egg-info/
-.installed.cfg
-*.egg
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
 
 # Virtual environments
+.venv/
 venv/
-ENV/
-env/
-.venv
 
-# IDE
+# Editors and systems
 .vscode/
 .idea/
-*.swp
-*.swo
-*~
 .DS_Store
 
-# Project specific
-data/*
-!data/.gitkeep
-!data/README.md
-
-logs/*
-!logs/.gitkeep
-
-# State files
-*.json.tmp
-continuous_state.json
-state.json
-
-# Data files
+# Collected data and logs
+/data/
+/polymarket_datasets/
 *.parquet
-*.csv
-*.feather
+*.part
+*.log
 
-# Dataset folder (on HuggingFace only)
-polymarket_data/
-
-# Environment
+# Keys and local settings
 .env
-.env.local
-
-# Jupyter
-.ipynb_checkpoints/
-*.ipynb
-
-# MacOS
-.DS_Store
-.AppleDouble
-.LSOverride
+.env.*
+*.pem
+*.key

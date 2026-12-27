@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "polymarket-data"
+description = "Polymarket trades from the Polygon chain, in the format of the Polymarket Data dataset"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Zhengjie Wang" }, { name = "Yikang Li" }]
+requires-python = ">=3.12"
+dependencies = ["pyarrow>=19", "requests>=2.31"]
+dynamic = ["version"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.urls]
+Dataset = "https://huggingface.co/datasets/SII-WANGZJ/Polymarket_data"
+Repository = "https://github.com/SII-WANGZJ/Polymarket_data"
+
+[project.scripts]
+polymarket = "polymarket.cli:main"
+
+[tool.setuptools]
+packages = ["polymarket", "polymarket.fetchers", "polymarket.processors"]
+
+[tool.setuptools.dynamic]
+version = { attr = "polymarket.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 150
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "UP", "W"]
