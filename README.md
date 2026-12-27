@@ -45,6 +45,7 @@ Release `2026-12-24` (316 GB of Parquet, 6.7 million markets):
 | `markets.parquet` | 0.9 GB | 6,676,020 | Market metadata, one row per market |
 | `quant.parquet` | 50.6 GB | 1,444,404,624 | Trades converted to the YES price |
 | `users.parquet` | 67.1 GB | 2,308,360,718 | Every fill keyed by the trader's wallet address |
+| `combos.parquet` | 0.2 GB | 1,316,901 | Every traded Combo (a bet on several markets at once) with its legs, each linked to its market |
 
 The [dataset page](https://huggingface.co/datasets/SII-WANGZJ/Polymarket_data) documents every column, how the tables are derived, the contracts covered, the checks against the chain and the known limitations.
 
