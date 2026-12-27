@@ -58,6 +58,16 @@ def test_block_times_are_real_ones(raw):
     assert [e['timestamp'] for e in n.events(100, 101)] == [1100, 1100, 1101, 1101]
 
 
+def test_logs_merge_preserves_block_timestamp(raw):
+    with_ts = copies(raw, 2)
+    without_ts = copies(raw, 2)
+    for y in without_ts:
+        del y['blockTimestamp']
+    n = Nodes({'http://a/': with_ts, 'http://b/': without_ts})
+    got = n.events(100, 100)
+    assert len(got) == 2 and all(m != 'eth_getBlockByNumber' for _, m in n.asked)
+
+
 class Answer:
     def __init__(self, status, body=None):
         self.status_code, self.body, self.text = status, body, str(body)
