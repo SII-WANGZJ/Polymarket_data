@@ -141,10 +141,10 @@ def test_interrupted_at_any_step(source, monkeypatch, table, resume):
     collect(FIRST - 1000, FIRST - 1)
     replace = storage.os.replace
 
-    def stop(part, path):                                                       # the .part file is written, then the power fails
+    def stop(unfinished, path):                                                 # the file is written, then the power fails
         if path.parent.name == table:
             raise KeyboardInterrupt
-        replace(part, path)
+        replace(unfinished, path)
 
     with monkeypatch.context() as local:
         local.setattr(storage.os, 'replace', stop)
@@ -153,7 +153,7 @@ def test_interrupted_at_any_step(source, monkeypatch, table, resume):
     collect(*(() if resume else (FIRST + 3, LAST)))
     want = Counter(range(FIRST - 1000, LAST + 500)) if resume else Counter([*range(FIRST - 1000, FIRST), *range(FIRST + 3, LAST + 1)])
     assert all(blocks(name) == want for name in ('orderfilled', 'trades', 'quant', 'users'))
-    assert not list(storage.DATA_DIR.rglob('*.part'))
+    assert not list(storage.DATA_DIR.rglob(storage.UNFINISHED))
 
 
 def test_ranges_with_blocks_that_do_not_exist_yet_are_refused(source):
@@ -161,6 +161,34 @@ def test_ranges_with_blocks_that_do_not_exist_yet_are_refused(source):
     with pytest.raises(SystemExit, match=str(FIRST + 100 - cli.CONFIRMATIONS)):
         collect(FIRST, LAST)
     assert not storage.files('orderfilled')
+
+
+@pytest.mark.parametrize('command', [['--range', '500', '501'], ['--continue'], ['--range', '10', '20']])
+def test_files_of_others_are_left_alone(source, monkeypatch, command):
+    source.latest = 100
+    monkeypatch.setattr(source, 'events', lambda a, b: [trade(i) for i in range(a, b + 1)])
+    others = [storage.DATA_DIR / f for f in ('downloads/big.part', 'trades/big.part', 'trades/my_notes.parquet', 'markets/table.part')]
+    trades = storage.DATA_DIR / 'trades/30_40.parquet'                          # orderfilled was deleted to save space
+    for f in [*others, trades]:
+        f.parent.mkdir(exist_ok=True)
+        f.write_bytes(b'mine')
+    try:
+        cli.main(['fetch-onchain', *command])
+        assert command[1:] == ['10', '20']
+    except SystemExit:
+        assert command[1:] != ['10', '20'] and not storage.files('orderfilled')
+    assert all(f.read_bytes() == b'mine' for f in [*others, trades])
+
+
+def test_a_refused_command_changes_nothing(source):
+    collect(FIRST, FIRST + 7)
+    (storage.DATA_DIR / f'orderfilled/{FIRST}_{FIRST + 7}.parquet').unlink()
+    storage.save_markets('1/list', [MARKET.copy()])
+    before = {f: f.stat().st_mtime_ns for f in storage.DATA_DIR.rglob('*.parquet')}
+    for command in (['--continue'], ['--range', str(FIRST), str(FIRST + 10 ** 6)]):
+        with pytest.raises(SystemExit):
+            cli.main(['fetch-onchain', *command])
+    assert len(before) == 5 and before == {f: f.stat().st_mtime_ns for f in storage.DATA_DIR.rglob('*.parquet')}
 
 
 def test_market_lists_added_one_after_the_other(source):

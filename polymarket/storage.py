@@ -8,6 +8,7 @@ Every market has one row in the files below markets/.
 import contextlib
 import logging
 import os
+import re
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -21,6 +22,7 @@ except ImportError:                                                             
     fcntl = None
 
 log = logging.getLogger(__name__)
+UNFINISHED = '.polymarket-unfinished'                                           # the file being written in a folder
 FOUND = 'found.parquet'                                                         # markets looked up while reading the chain
 UINT256 = pa.binary(32)                                                         # little-endian
 AMOUNTS = ('maker_amount_filled', 'taker_amount_filled', 'maker_fee', 'taker_fee', 'protocol_fee')
@@ -49,13 +51,13 @@ SCHEMAS = {k: pa.schema(v) for k, v in {
 
 
 def write(path, batches, schema):
-    """Write a file completely or not at all."""
+    """Write a file completely or not at all. What a crash leaves behind has the same name every time, so the next file replaces it."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_suffix('.part')
-    with pq.ParquetWriter(part, schema, compression='zstd') as f:
+    unfinished = path.parent / UNFINISHED
+    with pq.ParquetWriter(unfinished, schema, compression='zstd') as f:
         for b in batches:
             f.write_table(b)
-    os.replace(part, path)
+    os.replace(unfinished, path)
 
 
 @contextlib.contextmanager
@@ -76,18 +78,17 @@ def block_range(path):
 
 
 def files(table):
-    return sorted((DATA_DIR / table).glob('*_*.parquet'), key=block_range)
+    return sorted((f for f in (DATA_DIR / table).glob('*.parquet') if re.fullmatch('[0-9]+_[0-9]+', f.stem)), key=block_range)
 
 
-def drop_unfinished():
-    """Remove what an interrupted command left behind: files of ranges that never reached orderfilled. They would overlap with the next ones."""
+def drop_unfinished(first, last):
+    """Remove files of an interrupted command that overlap with first..last: those of ranges that never reached orderfilled."""
     for table in ('trades', 'quant', 'users'):
         for f in files(table):
-            if not (DATA_DIR / 'orderfilled' / f.name).exists():
+            a, b = block_range(f)
+            if a <= last and b >= first and not (DATA_DIR / 'orderfilled' / f.name).exists():
                 log.info('removing %s/%s, its block range was not finished', table, f.name)
                 f.unlink()
-    for f in DATA_DIR.rglob('*.part'):
-        f.unlink()
 
 
 def missing(first, last, size):

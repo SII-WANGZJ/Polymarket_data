@@ -20,7 +20,6 @@ venv/
 /data/
 /polymarket_datasets/
 *.parquet
-*.part
 *.log
 
 # Keys and local settings

@@ -121,7 +121,7 @@ python -m polymarket fetch-onchain --range 98900000 98900999  # these blocks
 python -m polymarket fetch-onchain --continue --follow        # all blocks missing since the first stored one, then new blocks as they arrive
 ```
 
-The files go to `data/<table>/<first block>_<last block>.parquet` (`POLYMARKET_DATA_DIR` changes the folder). A block range counts as done when all four of its files are written. After an interruption, `--continue` or the same `--range` removes what was left unfinished and fetches what is missing. Read a table with `read_parquet('data/trades/*.parquet')`.
+The files go to `data/<table>/<first block>_<last block>.parquet` (`POLYMARKET_DATA_DIR` changes the folder). A block range counts as done when all four of its files are written. After an interruption, `--continue` or the same `--range` fetches what is missing. Keep `orderfilled/`: its file names record which blocks are done. Read a table with `read_parquet('data/trades/*.parquet')`.
 
 To continue release `2026-12-24`, start after its last block, 99576580: `--range 99576581 99577000`, then `--continue --follow`.
 

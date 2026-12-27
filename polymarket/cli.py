@@ -53,11 +53,10 @@ def report(first, last, t):
 
 
 def fetch_onchain(args):
-    storage.drop_unfinished()
     done = storage.files('orderfilled')
     if args.resume and not done:
         sys.exit('nothing to continue from yet: use --blocks or --range first')
-    chain, markets = PolygonClient(), Markets()
+    chain = PolygonClient()
     newest = chain.latest_block() - CONFIRMATIONS
     if args.range:
         if args.range[1] > newest:
@@ -65,10 +64,13 @@ def fetch_onchain(args):
         first, newest = args.range
     else:
         first = newest - args.blocks + 1 if args.blocks else storage.block_range(done[0])[0]
+    markets = Markets()                                                         # from here on files are changed
     while True:
         todo = storage.missing(first, newest, args.size)
         if args.follow:                                                         # full-size files only
             todo = [(a, b) for a, b in todo if b < newest or (b + 1) % args.size == 0]
+        if todo:
+            storage.drop_unfinished(todo[0][0], todo[-1][1])
         for a, b in todo:
             t = tables(chain.events(a, b), markets)
             storage.save_blocks(a, b, t)
